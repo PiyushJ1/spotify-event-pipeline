@@ -1,0 +1,15 @@
+# Secrets are injected via env_file at runtime, never baked into the image.
+# (Also important because the code calls load_dotenv(override=True), which would
+# otherwise clobber compose-provided env vars.)
+.env
+.git
+venv/
+volume/
+db_snapshots/
+.terraform*
+terraform.tfstate*
+**/__pycache__/
+.claude/
+.cursor/
+.agents/
+.vscode/

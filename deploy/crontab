@@ -1,0 +1,9 @@
+# Run by supercronic in the `scheduler` container. All times are UTC (container TZ=UTC).
+
+# Poll Spotify -> SQS -> consume into Neon
+0 * * * * python scripts/run_poller_handler.py
+
+# Email jobs are gated by EMAIL_JOBS_ENABLED (set in docker-compose.homelab.yml) so they
+# don't double-send while Railway is still running during the cutover overlap.
+59 12 * * * if [ "$EMAIL_JOBS_ENABLED" = "1" ]; then python scripts/summarise_past_day.py; else echo "summarise_past_day skipped (EMAIL_JOBS_ENABLED!=1)"; fi
+0 0 1 * * if [ "$EMAIL_JOBS_ENABLED" = "1" ]; then python scripts/top_songs_past_month.py; else echo "top_songs_past_month skipped (EMAIL_JOBS_ENABLED!=1)"; fi

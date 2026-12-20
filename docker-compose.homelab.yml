@@ -1,0 +1,37 @@
+# Production stack for the homelab server.
+#   deploy:  git pull && docker compose -f docker-compose.homelab.yml up -d --build
+#   logs:    docker compose -f docker-compose.homelab.yml logs -f scheduler
+# (docker-compose.yml is the local dev stack: postgres + localstack.)
+name: spotify-pipeline
+
+x-env: &env
+  TZ: UTC
+  SPOTIFY_CALLBACK_URL: https://spotify.piyushj.dev/callback
+
+services:
+  api:
+    build: .
+    image: spotify-pipeline:latest
+    env_file: .env
+    environment:
+      <<: *env
+    ports:
+      - "8000:8000" # reached by the personal-website cloudflared container via the docker host
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  scheduler:
+    image: spotify-pipeline:latest
+    pull_policy: never
+    depends_on: [api] # only so the image is built first
+    command: ["supercronic", "-passthrough-logs", "/app/deploy/crontab"]
+    env_file: .env
+    environment:
+      <<: *env
+      # Flip to "1" once Railway's email crons are paused.
+      EMAIL_JOBS_ENABLED: "0"
+    restart: unless-stopped

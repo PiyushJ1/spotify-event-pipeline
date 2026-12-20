@@ -38,7 +38,7 @@ def read_root():
     return {
         "status": "online",
         "service": "poller",
-        "login": "go to https://spotify-event-pipeline-production.up.railway.app/login to connect your spotify account"
+        "login": "go to https://spotify.piyushj.dev/login to connect your spotify account"
     }
 
 
