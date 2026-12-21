@@ -32,6 +32,6 @@ services:
     env_file: .env
     environment:
       <<: *env
-      # Flip to "1" once Railway's email crons are paused.
-      EMAIL_JOBS_ENABLED: "0"
+      # Set to "0" to pause the email jobs (e.g. while running alongside another deployment).
+      EMAIL_JOBS_ENABLED: "1"
     restart: unless-stopped
