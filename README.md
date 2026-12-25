@@ -42,6 +42,8 @@ Tracks are matched to Spotify so both sources share the same track ids and artwo
 
 The daily email compares the day with the last 30, and lists songs on repeat, top artists, first-time plays and songs that came back after two months or more. The monthly one has the top songs, artists and albums, and new artists.
 
+The daily email can open with one AI-written line. The code picks the fact and the model only words it; if no model gives a usable answer, the email goes out without it.
+
 To see one without sending it (works for `top_songs_past_month.py --month YYYY-MM` too):
 
 ```bash
@@ -82,6 +84,7 @@ AWS_REGION=ap-southeast-2
 SQS_QUEUE_URL=...
 
 RESEND_API_KEY=...        # sends the emails
+OPENROUTER_API_KEY=...    # optional: one AI-written line in the daily email
 ```
 
 Optional:
@@ -89,6 +92,7 @@ Optional:
 | Variable | Default | Purpose |
 |---|---|---|
 | `RESEND_FROM_EMAIL` | Resend's test address | Sender of the emails |
+| `OPENROUTER_MODEL` | `openrouter/free` | Model for that line. The default uses whichever free model is available |
 | `EMAIL_TIMEZONE` | `Australia/Sydney` | Where a day starts and ends in the emails |
 | `NAVIDROME_DATA` | `../music-server/navidrome` | Navidrome's data folder on the host |
 | `NAVIDROME_USER` | none | Navidrome username, needed if several people use the server |

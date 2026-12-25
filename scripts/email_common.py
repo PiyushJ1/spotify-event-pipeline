@@ -2,6 +2,8 @@
 
 import logging
 import os
+import re
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -17,6 +19,9 @@ logger = logging.getLogger("emails")
 
 RESEND_API_KEY = os.getenv("RESEND_API_KEY")
 RESEND_FROM_EMAIL = os.getenv("RESEND_FROM_EMAIL", "Listening log <onboarding@resend.dev>")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+# openrouter/free picks whichever free model is available
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free")
 TIMEZONE = ZoneInfo(os.getenv("EMAIL_TIMEZONE", "Australia/Sydney"))
 
 
@@ -107,6 +112,66 @@ def duration(minutes: float) -> str:
 
 def day_name(d: date, year: bool = False) -> str:
     return f"{d:%A} {d.day} {d:%B}" + (f" {d.year}" if year else "")
+
+
+# ---------- one AI-written line ----------
+REMARK_PROMPT = """\
+You get one fact about the music someone played yesterday. Rewrite it as one sentence to that person
+("you"), the way a dry, observant friend would text it.
+Rules: 6 to 22 words. Keep every name and number exactly as given and add no other facts.
+No greeting, question, advice, emoji or exclamation mark. Nothing about moods, vibes or energy.
+Examples:
+Fact: "Dreams" by Fleetwood Mac was played 14 times on Tuesday.
+Dreams by Fleetwood Mac, 14 times. The neighbours probably know the words by now.
+Fact: "Teardrop" by Massive Attack was played for the first time since 3 March.
+You finally went back to Teardrop by Massive Attack, last heard on 3 March.
+Fact: 31 of the 60 songs on Sunday were by Radiohead.
+31 of your 60 songs were Radiohead, which is one way to spend a Sunday.
+Reply with the sentence only."""
+
+
+def remark(fact: str) -> str:
+    """The fact in a friendlier sentence, or "" if no model gives a usable one. Never raises."""
+    if not fact or not OPENROUTER_API_KEY:
+        return ""
+    for attempt in range(4):
+        time.sleep(attempt * 5)  # free models are often briefly busy
+        try:
+            resp = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"},
+                json={
+                    "model": OPENROUTER_MODEL,
+                    "messages": [
+                        {"role": "system", "content": REMARK_PROMPT},
+                        {"role": "user", "content": f"Fact: {fact}"},
+                    ],
+                    "max_tokens": 300,
+                    "reasoning": {"enabled": False},  # otherwise some never get to the answer
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+            line = (resp.json()["choices"][0]["message"]["content"] or "").strip().strip('"“”')
+        except Exception as e:
+            logger.warning("No AI line this time: %s", e)
+            continue
+        if usable(line, fact):
+            return line
+        logger.warning("AI line rejected: %r", line[:200])
+    return ""
+
+
+def usable(line: str, fact: str) -> bool:
+    """Short, plain, and with no number that isn't in the fact."""
+    numbers = set(re.findall(r"\d+", fact.replace(",", "")))
+    return (
+        5 <= len(line.split()) <= 26
+        and "\n" not in line
+        and not line.lower().startswith("fact")
+        and not re.search(r"[!?*#—]|\bvibes?\b|\bjourney\b|\bsoundtrack\b", line, re.I)
+        and set(re.findall(r"\d+", line.replace(",", ""))) <= numbers
+    )
 
 
 # ---------- layout: plain tables and inline styles, which every mail app can show ----------

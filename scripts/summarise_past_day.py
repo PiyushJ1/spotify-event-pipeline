@@ -19,7 +19,7 @@ if ROOT not in sys.path:
 
 from scripts.email_common import (
     TIMEZONE, Play, day_name, duration, first_plays, heading, load_plays, page, paragraph,
-    plain_list, plural, send_email, song_list, top_artists, top_songs,
+    plain_list, plural, remark, send_email, song_list, top_artists, top_songs,
 )
 from src.common.db import SessionLocal
 from src.common.models import User
@@ -54,6 +54,22 @@ def comebacks(before: list[Play], plays: list[Play]) -> list[tuple[Play, date]]:
     return sorted(found.values(), key=lambda x: x[1])
 
 
+def standout(plays, repeats, old, new, top_artist) -> str:
+    """The one thing worth remarking on, or "" on an ordinary day."""
+    artist, count = top_artist
+    if repeats and repeats[0][1] >= 5:
+        p, n = repeats[0]
+        return f'"{p.title}" by {p.artist} was played {n} times on {p.day:%A}.'
+    if old:
+        p, d = old[0]
+        return f'"{p.title}" by {p.artist} was played for the first time since {d.day} {d:%B}.'
+    if len(plays) >= 10 and count >= len(plays) / 2:
+        return f"{count} of the {len(plays)} songs on {plays[0].day:%A} were by {artist}."
+    if new:
+        return f'"{new[0].title}" by {new[0].artist} was played for the first time ever.'
+    return ""
+
+
 def build(history: list[Play], day: date) -> tuple[str, str] | None:
     """(subject, html), or None if nothing was played that day."""
     plays = [p for p in history if p.day == day]
@@ -62,12 +78,17 @@ def build(history: list[Play], day: date) -> tuple[str, str] | None:
     before = [p for p in history if p.day < day]
     artists = top_artists(plays, 5)
 
-    body = paragraph(
+    intro = (
         f"{plural(len(plays), 'song')}, {duration(sum(p.minutes for p in plays))}."
         + compared_to_usual(len(plays), before, day)
     )
-
     repeats = [(p, n) for p, n in top_songs(plays, 5) if n > 1]
+    new = first_plays(before, plays)
+    old = comebacks(before, plays)[:3]
+
+    line = remark(standout(plays, repeats, old, new if before else [], artists[0]))
+    body = (paragraph(line) if line else "") + paragraph(intro)
+
     if repeats:
         body += heading("On repeat") + song_list([(p, plural(n, "play")) for p, n in repeats])
 
@@ -75,13 +96,11 @@ def build(history: list[Play], day: date) -> tuple[str, str] | None:
     if listed:
         body += heading("Artists") + plain_list(listed)
 
-    new = first_plays(before, plays)
     if new and before:
         body += heading("Played for the first time") + song_list([(p, "") for p in new[:5]])
         if len(new) > 5:
             body += paragraph(f"and {len(new) - 5} more.")
 
-    old = comebacks(before, plays)[:3]
     if old:
         body += heading("Back after a while") + song_list(
             [(p, f"last played {d.day} {d:%b}") for p, d in old]
