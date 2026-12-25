@@ -8,8 +8,9 @@ Navidrome's SQLite database is only ever read. Every run compares its whole play
 already stored, so there is no cursor to keep: the first run brings in all past plays, later runs
 only the new ones, and a run that fails part-way is picked up by the next one.
 
-Tracks are looked up on Spotify by ISRC so they share ids, artists and artwork with plays that came
-from Spotify. Songs Spotify doesn't have are stored with an "nd:<navidrome id>" id.
+Tracks are looked up on Spotify by ISRC, then by title, artist and length, so they share ids, artists
+and artwork with plays that came from Spotify. Songs Spotify doesn't have are stored with an
+"nd:<navidrome id>" id.
 
 Environment variables used:
 - DATABASE_URL, SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET
@@ -22,9 +23,11 @@ import argparse
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import time
+import unicodedata
 from datetime import datetime, timezone
 
 import requests
@@ -44,6 +47,14 @@ logger = logging.getLogger("import_navidrome_plays")
 NAVIDROME_DB = os.getenv("NAVIDROME_DB", "/navidrome/navidrome.db")
 NAVIDROME_USER = os.getenv("NAVIDROME_USER")
 USER_ID = int(os.getenv("NAVIDROME_USER_ID", "1"))
+MAX_LENGTH_DIFF_MS = 3000  # for matches by title: a bigger gap is probably another version
+
+
+def normalise(text: str) -> str:
+    """Letters and digits only, without the featured artists. Keeps (Remix), (Live) and so on."""
+    text = re.sub(r"[(\[]\s*(feat|ft|with)\b[^)\]]*[)\]]|\s(feat|ft)\.?\s.*", "", text, flags=re.I)
+    text = unicodedata.normalize("NFKD", text.lower().replace("$", "s"))
+    return "".join(c for c in text if c.isalnum())
 
 
 def read_plays(since: datetime | None) -> list[dict]:
@@ -118,11 +129,28 @@ class Spotify:
         resp.raise_for_status()
         return resp.json()
 
-    def track(self, isrc: str, album: str) -> dict | None:
-        items = self.get("search", q=f"isrc:{isrc}", type="track", limit=10)["tracks"]["items"]
+    def search(self, query: str) -> list[dict]:
+        return self.get("search", q=query, type="track", limit=10)["tracks"]["items"]
+
+    def track(self, play: dict) -> dict | None:
+        items = self.search(f"isrc:{play['isrc']}") if play["isrc"] else []
+        if not items:
+            items = self.by_title(play)
         # One recording can sit on several albums: prefer the one it was played from.
-        same_album = [t for t in items if t["album"]["name"].lower() == album.lower()]
+        same_album = [t for t in items if t["album"]["name"].lower() == play["album"].lower()]
         return (same_album or items or [None])[0]
+
+    def by_title(self, play: dict) -> list[dict]:
+        """Songs with the same title and main artist, and close to the same length."""
+        title = re.sub(r"\s*[(\[]\s*(feat|ft|with)\b.*", "", play["title"], flags=re.I)
+        return [
+            t
+            for t in self.search(f"{title} {play['artist']}"[:200])  # Spotify rejects very long queries
+            if normalise(t["name"]) == normalise(play["title"])
+            # Some files hold every artist in one name ("Headie One, M Huncho"): compare the start.
+            and normalise(play["artist"]).startswith(normalise(t["artists"][0]["name"]))
+            and abs(t["duration_ms"] - play["duration_ms"]) <= MAX_LENGTH_DIFF_MS
+        ]
 
     def artist_image(self, artist_id: str) -> str | None:
         images = self.get(f"artists/{artist_id}").get("images")
@@ -131,7 +159,7 @@ class Spotify:
 
 def describe(play: dict, spotify: Spotify) -> dict:
     """The tracks row for a play, plus its artists."""
-    found = spotify.track(play["isrc"], play["album"]) if play["isrc"] else None
+    found = spotify.track(play)
     if found:
         images = found["album"].get("images")
         return {
