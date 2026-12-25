@@ -1,135 +1,147 @@
 # Spotify Event Pipeline
 
-Event-driven pipeline that fetches recently played Spotify tracks, pushes them to SQS (LocalStack), and persists them in PostgreSQL.
+Tracks everything I listen to, on Spotify and on my self-hosted [Navidrome](https://www.navidrome.org/) server, in one PostgreSQL database. Sends a daily summary and a monthly top 10 by email.
 
-### https://spotify-event-pipeline-production.up.railway.app
+## How it works
 
-#### Note: the documentation needs to be rewritten and is not up to date.
-
-#### Use https://spotify-event-pipeline-production.up.railway.app/login to authenticate Spotify account
-
-## End-to-End User Flow
-1. Start local infra: PostgreSQL + LocalStack.
-2. Start FastAPI poller service.
-3. Open `/login` and complete Spotify OAuth.
-4. FastAPI stores tokens in Postgres.
-5. Hit `/recent-songs?user_id=<id>`.
-6. FastAPI fetches Spotify history and sends messages to SQS.
-7. Start consumer worker.
-8. Consumer reads SQS messages and writes to `tracks` + `listening_history`.
-9. Duplicate play events are skipped via unique constraint on `(track_id, played_at)`.
-
-## Project Structure
-```text
-spotify-event-pipeline/
-├── docker-compose.yml
-├── requirements.txt
-├── src/
-│   ├── common/
-│   │   ├── db.py                # SQLAlchemy engine/session setup
-│   │   └── models.py            # ORM models + constraints
-│   ├── poller/
-│   │   ├── main.py              # FastAPI app + Spotify polling endpoint
-│   │   └── auth.py              # OAuth/token logic
-│   ├── worker/
-│   │   └── consumer.py          # SQS consumer -> Postgres writer
-│   └── scripts/
-│       └── init_db.py           # create_all bootstrap script
-└── volume/                      # LocalStack state
+```mermaid
+flowchart LR
+    Spotify[Spotify API] -->|hourly| Poller[Poller] --> SQS[AWS SQS] --> Consumer[Consumer] --> DB[(Neon PostgreSQL)]
+    Navidrome[(Navidrome play log)] -->|hourly, read-only| Import[Navidrome import] --> DB
+    Import -.->|look up tracks| Spotify
+    DB --> Emails[Daily and monthly emails]
 ```
 
-## Prerequisites
-- Python 3.11+
-- Docker Desktop
-- Spotify app credentials
+It runs on a home server as two Docker containers built from the same image:
 
-## Environment Variables
-Create `.env` in project root:
+- **`api`**: FastAPI app for connecting a Spotify account (OAuth).
+- **`scheduler`**: runs the jobs in [`deploy/crontab`](deploy/crontab) with supercronic. Times are in UTC.
+
+| Job | Schedule | Script |
+|---|---|---|
+| Spotify plays → SQS → database | hourly | `scripts/run_poller_handler.py` |
+| Navidrome plays → database | hourly | `scripts/import_navidrome_plays.py` |
+| Daily summary email | 12:59 every day | `scripts/summarise_past_day.py` |
+| Monthly top songs email | 00:00 on the 1st | `scripts/top_songs_past_month.py` |
+
+### Spotify plays
+
+The poller fetches each user's 50 most recent plays and sends them to SQS. The consumer then saves the tracks, artists and plays. Fetching the same play twice is harmless: `(user_id, track_id, played_at)` is unique.
+
+### Navidrome plays
+
+Navidrome logs every play in its own SQLite database. The import reads that log and writes new plays straight to PostgreSQL, without SQS. It compares the whole log with what is already stored, so the first run brings in all past plays and a missed run is caught up by the next one.
+
+Tracks are matched to Spotify so both sources share the same track ids and artwork:
+
+1. by ISRC
+2. otherwise by title, main artist and length (within 3 seconds)
+3. otherwise the play is saved with the file's own tags and an `nd:<navidrome id>` track id
+
+## Deployment
+
+Needs Docker, a Spotify app, an SQS queue and a PostgreSQL database.
+
+```bash
+git pull
+docker compose -f docker-compose.homelab.yml up -d --build
+docker compose -f docker-compose.homelab.yml logs -f scheduler
+```
+
+Navidrome's data folder is mounted read-only from `../music-server/navidrome`. Set `NAVIDROME_DATA` in `.env` if it is somewhere else.
+
+To import Navidrome plays without waiting for the next hour (`--dry-run` only lists them):
+
+```bash
+docker compose -f docker-compose.homelab.yml exec scheduler python scripts/import_navidrome_plays.py --dry-run
+```
+
+## Environment variables
+
+Create `.env` in the project root:
 
 ```env
 SPOTIFY_CLIENT_ID=...
 SPOTIFY_CLIENT_SECRET=...
-SPOTIFY_CALLBACK_URL=http://127.0.0.1:8000/callback
-DATABASE_URL=postgresql://admin:password@localhost:5432/spotify_db
+SPOTIFY_CALLBACK_URL=http://127.0.0.1:8000/callback   # docker-compose.homelab.yml overrides this
+DATABASE_URL=postgresql://...
+
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+AWS_REGION=ap-southeast-2
+SQS_QUEUE_URL=...
+
+RESEND_API_KEY=...        # sends the emails
+OPENROUTER_API_KEY=...    # AI insights in the daily email
 ```
 
-## Run Commands
-Run all commands from project root.
+Optional:
 
-### 1) Install dependencies
+| Variable | Default | Purpose |
+|---|---|---|
+| `RESEND_FROM_EMAIL` | Resend's test address | Sender of the emails |
+| `OPENROUTER_MODEL` | `meta-llama/llama-3.3-70b-instruct` | Model for the insights |
+| `NAVIDROME_DATA` | `../music-server/navidrome` | Navidrome's data folder on the host |
+| `NAVIDROME_USER` | none | Navidrome username, needed if several people use the server |
+| `NAVIDROME_USER_ID` | `1` | `users.id` to save Navidrome plays under |
+
+## Local development
+
+Needs Python 3.12+ and an SQS queue: the code connects to AWS, not to the LocalStack container in `docker-compose.yml`.
+
 ```bash
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
+
+docker compose up -d postgres          # DATABASE_URL=postgresql://admin:password@localhost:5432/spotify_db
+python3 -m scripts.init_db             # create the tables
+uvicorn src.poller.main:app --reload   # then open http://127.0.0.1:8000/login
 ```
 
-### 2) Start Docker services
-```bash
-docker compose up -d
-docker ps
-```
-
-### 3) Initialize DB schema
-```bash
-python3 -m src.scripts.init_db
-```
-
-### 4) Start FastAPI server
-```bash
-fastapi run src/poller/main.py --reload
-```
-or (preferred)
+After connecting an account, run the jobs by hand:
 
 ```bash
-uvicorn src.poller.main:app --host 0.0.0.0 --port 8000
+python3 scripts/run_poller_handler.py
+NAVIDROME_DB=/path/to/navidrome.db python3 scripts/import_navidrome_plays.py
 ```
 
-Server: `http://0.0.0.0:8000`
+## Project structure
 
-### 5) Complete OAuth and enqueue songs
-Use browser:
-- `http://127.0.0.1:8000/login`
-
-After auth, callback redirects to `/recent-songs?user_id=<id>` and sends messages to SQS.
-
-### 6) Start consumer
-In a second terminal:
-```bash
-python3 -m src.worker.consumer
+```text
+├── docker-compose.homelab.yml        # production: api + scheduler
+├── docker-compose.yml                # local PostgreSQL + LocalStack
+├── Dockerfile
+├── deploy/crontab                    # job schedule
+├── alembic/                          # database migrations
+├── scripts/
+│   ├── run_poller_handler.py         # Spotify poll, then consume the queue
+│   ├── import_navidrome_plays.py     # Navidrome import
+│   ├── summarise_past_day.py         # daily email
+│   ├── top_songs_past_month.py       # monthly email
+│   ├── backfill_artist_imgs.py       # fetch missing artist images
+│   └── init_db.py                    # create the tables
+└── src/
+    ├── common/                       # database connection and models
+    ├── poller/                       # FastAPI app, OAuth, Spotify poller
+    └── worker/consumer.py            # SQS → PostgreSQL
 ```
 
-Expected logs:
-- `Saved: ...` for new events
-- `Duplicate track, skipped: ...` for already-ingested `(track_id, played_at)`
+## Useful queries
 
-## Useful Verification Commands
+```sql
+-- latest plays
+SELECT played_at, track_name, artist FROM listening_history ORDER BY played_at DESC LIMIT 20;
 
-### Check newest ingested rows
-```bash
-docker exec -it spotify-event-pipeline-postgres-1 psql -U admin -d spotify_db -c \
-"SELECT played_at, ingested_at, track_id FROM listening_history ORDER BY ingested_at DESC LIMIT 20;"
+-- Navidrome songs with no Spotify match
+SELECT id, name, artist FROM tracks WHERE id LIKE 'nd:%';
 ```
 
-### Check row counts
-```bash
-docker exec -it spotify-event-pipeline-postgres-1 psql -U admin -d spotify_db -c \
-"SELECT COUNT(*) AS tracks FROM tracks; SELECT COUNT(*) AS history FROM listening_history;"
-```
+## To do
 
-### View latest joined track names
-```bash
-docker exec -it spotify-event-pipeline-postgres-1 psql -U admin -d spotify_db -c \
-"SELECT lh.played_at, t.name FROM listening_history lh JOIN tracks t ON t.id = lh.track_id ORDER BY lh.played_at DESC LIMIT 20;"
-```
+- Authentication, so users can't see each other's listening history
+- A `source` column to tell Spotify and Navidrome plays apart
+- Fix the Alembic baseline
+- Tests and CI
 
-## Common Gotchas
-- If you see `SSL connection has been closed unexpectedly`, your `DATABASE_URL` is likely pointing to Neon/remote DB instead of local Docker Postgres.
-- `SELECT * FROM listening_history;` in `psql` may show older rows first. Use `ORDER BY ingested_at DESC` for newest records.
-- FastAPI `--reload` can restart on file changes and recreate queue client logs; this is normal in dev.
-
-## Features that still need to be added
-- JWT auth or any other way to prevent users from accessing the listening history of other users
-- use aws eventbridge to poll the spotify api every two hours using lambda
-- process the data through aws sqs + store into neondb
-- use aws sns to provide insights into the user's listening history at the end of the day via email
-
+See also [`TODO.md`](TODO.md).
