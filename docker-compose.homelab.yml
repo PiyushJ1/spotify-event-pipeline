@@ -34,4 +34,8 @@ services:
       <<: *env
       # Set to "0" to pause the email jobs (e.g. while running alongside another deployment).
       EMAIL_JOBS_ENABLED: "1"
+    volumes:
+      # Navidrome's data folder, read-only, for scripts/import_navidrome_plays.py. Mount the folder,
+      # not just navidrome.db: SQLite also needs the -wal and -shm files next to it.
+      - ${NAVIDROME_DATA:-../music-server/navidrome}:/navidrome:ro
     restart: unless-stopped

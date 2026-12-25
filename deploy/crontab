@@ -3,6 +3,9 @@
 # Poll Spotify -> SQS -> consume into Neon
 0 * * * * python scripts/run_poller_handler.py
 
+# Navidrome play log -> Neon directly (no SQS). The first run brings in all past plays.
+0 * * * * python scripts/import_navidrome_plays.py
+
 # Email jobs are gated by EMAIL_JOBS_ENABLED (set in docker-compose.homelab.yml) so they
 # don't double-send while Railway is still running during the cutover overlap.
 59 12 * * * if [ "$EMAIL_JOBS_ENABLED" = "1" ]; then python scripts/summarise_past_day.py; else echo "summarise_past_day skipped (EMAIL_JOBS_ENABLED!=1)"; fi
