@@ -1,6 +1,6 @@
 # Spotify Event Pipeline
 
-Tracks everything I listen to, on Spotify and on my self-hosted [Navidrome](https://www.navidrome.org/) server, in one PostgreSQL database. Emails a short summary every day and month.
+Tracks everything I listen to, on Spotify and on my self-hosted [Navidrome](https://www.navidrome.org/) server, in a PostgreSQL database. Emails a short summary every day and month.
 
 ## How it works
 
